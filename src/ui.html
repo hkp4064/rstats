@@ -57,12 +57,10 @@
 <script>
   const $ = id => document.getElementById(id);
   const send = m => window.ipc.postMessage(m);
-  const cpuHist = [], netHist = [];
   const speed = b => b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB/s' : (b / 1e3).toFixed(0) + ' KB/s';
 
-  function graph(id, hist, value, max) {
-    hist.push(value);
-    if (hist.length > 60) hist.shift();
+  // Rust keeps the history; this only draws it
+  function graph(id, hist, max) {
     const top = max || Math.max(...hist, 10000);
     $(id).setAttribute('points',
       hist.map((v, i) => `${60 - hist.length + i},${98 - v / top * 96}`).join(' '));
@@ -73,15 +71,15 @@
     $(name + 'Bar').style.width = pct;
   }
   function update(s) {
-    $('cpu').textContent = s.cpu.toFixed(0) + '%';
-    graph('cpuLine', cpuHist, s.cpu, 100);
+    $('cpu').textContent = (s.cpuHist.at(-1) || 0).toFixed(0) + '%';
+    graph('cpuLine', s.cpuHist, 100);
     $('cores').innerHTML = s.cores.map(c => `<i style="height:${c}%"></i>`).join('');
     meter('ram', s.ramUsed, s.ramTotal);
     meter('disk', s.diskUsed, s.diskTotal);
     const gib = b => (b / 2 ** 30).toFixed(1);
     $('ramText').textContent = `${gib(s.ramUsed)} of ${gib(s.ramTotal)} GB used`;
     $('diskText').textContent = `${((s.diskTotal - s.diskUsed) / 1e9).toFixed(0)} GB free of ${(s.diskTotal / 1e9).toFixed(0)} GB`;
-    graph('netLine', netHist, s.down);
+    graph('netLine', s.netHist);
     $('netText').textContent = `↓ ${speed(s.down)}    ↑ ${speed(s.up)}`;
   }
   addEventListener('keydown', e => { if (e.key === 'Escape') send('hide'); });

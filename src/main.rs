@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
@@ -16,13 +17,30 @@ enum UserEvent {
     Ui(String),
 }
 
-// Padded with digit-width spaces so the menu bar text doesn't jump around
 fn speed(b: f64) -> String {
     if b >= 1e6 {
         format!("{:.1} MB/s", b / 1e6)
     } else {
         format!("{:.0} KB/s", b / 1e3)
     }
+}
+
+const HISTORY: usize = 60; // 60 samples x 2 s = last 2 minutes
+
+fn push_capped<T>(history: &mut VecDeque<T>, value: T) {
+    if history.len() == HISTORY {
+        history.pop_front();
+    }
+    history.push_back(value);
+}
+
+// (used, total) bytes of the main drive
+fn disk_usage(disks: &Disks) -> (u64, u64) {
+    disks
+        .iter()
+        .find(|d| d.mount_point() == Path::new("/"))
+        .map(|d| (d.total_space() - d.available_space(), d.total_space()))
+        .unwrap_or((0, 1))
 }
 
 fn main() {
@@ -63,8 +81,15 @@ fn main() {
     let mut next = Instant::now() + Duration::from_secs(2);
     let mut hidden_at = Instant::now();
     let mut tray = None;
+    let mut cpu_history = VecDeque::with_capacity(HISTORY);
+    let mut net_history = VecDeque::with_capacity(HISTORY);
+    let (mut down_speed, mut up_speed) = (0.0, 0.0);
+    let mut disk = disk_usage(&disks);
+    let mut disk_checked = Instant::now();
 
     event_loop.run(move |event, _, flow| {
+        let mut redraw = false;
+
         match event {
             Event::NewEvents(StartCause::Init) => {
                 tray = Some(
@@ -89,6 +114,7 @@ fn main() {
                     window.set_outer_position(PhysicalPosition::new(x, y));
                     window.set_visible(true);
                     window.set_focus();
+                    redraw = true; // show fresh data right away
                 }
             }
             // Clicking anywhere else closes it
@@ -114,12 +140,11 @@ fn main() {
             _ => {}
         }
 
+        // Every 2 s: only what the menu bar and the graphs need
         if Instant::now() >= next {
             next = Instant::now() + Duration::from_secs(2);
             sys.refresh_cpu_usage();
-            sys.refresh_memory();
             networks.refresh(true);
-            disks.refresh(true);
 
             let secs = last.elapsed().as_secs_f64();
             last = Instant::now();
@@ -132,30 +157,41 @@ fn main() {
                     up += data.transmitted();
                 }
             }
+            down_speed = down as f64 / secs;
+            up_speed = up as f64 / secs;
 
-            let (disk_used, disk_total) = disks
-                .iter()
-                .find(|d| d.mount_point() == Path::new("/"))
-                .map(|d| (d.total_space() - d.available_space(), d.total_space()))
-                .unwrap_or((0, 1));
-
-            let cpu = sys.global_cpu_usage();
-            let cores: Vec<f32> = sys.cpus().iter().map(|c| c.usage()).collect();
+            push_capped(&mut cpu_history, sys.global_cpu_usage());
+            push_capped(&mut net_history, down_speed);
 
             if let Some(t) = &tray {
                 t.set_title(Some(format!(
                     "↓ {}  ↑ {}",
-                    speed(down as f64 / secs),
-                    speed(up as f64 / secs)
+                    speed(down_speed),
+                    speed(up_speed)
                 )));
             }
+
+            // Disk space changes slowly
+            if disk_checked.elapsed() >= Duration::from_secs(60) {
+                disks.refresh(true);
+                disk = disk_usage(&disks);
+                disk_checked = Instant::now();
+            }
+            redraw = true;
+        }
+
+        // Touch the web view only while the panel is open
+        if redraw && window.is_visible() {
+            sys.refresh_memory();
+            let cores: Vec<f32> = sys.cpus().iter().map(|c| c.usage()).collect();
             let _ = webview.evaluate_script(&format!(
-                "window.update && update({{cpu:{cpu},cores:{cores:?},ramUsed:{},ramTotal:{},\
-                 diskUsed:{disk_used},diskTotal:{disk_total},down:{},up:{}}})",
+                "window.update && update({{cpuHist:{cpu_history:?},netHist:{net_history:?},\
+                 cores:{cores:?},ramUsed:{},ramTotal:{},diskUsed:{},diskTotal:{},\
+                 down:{down_speed},up:{up_speed}}})",
                 sys.used_memory(),
                 sys.total_memory(),
-                down as f64 / secs,
-                up as f64 / secs,
+                disk.0,
+                disk.1,
             ));
         }
 
