@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
+use std::io::Write;
+use std::net::IpAddr;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use sysinfo::{Disks, Networks, System};
 use tao::dpi::{LogicalSize, PhysicalPosition};
@@ -34,6 +36,24 @@ fn push_capped<T>(history: &mut VecDeque<T>, value: T) {
     history.push_back(value);
 }
 
+// IPv4 address of Wi-Fi/Ethernet, empty when offline
+fn local_ip(networks: &Networks) -> String {
+    for (name, data) in networks {
+        let name: &OsStr = name.as_ref();
+        if !name.to_string_lossy().starts_with("en") {
+            continue;
+        }
+        for net in data.ip_networks() {
+            if let IpAddr::V4(ip) = net.addr {
+                if !ip.is_link_local() {
+                    return ip.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
 // (used, total) bytes of the main drive
 fn disk_usage(disks: &Disks) -> (u64, u64) {
     disks
@@ -54,7 +74,7 @@ fn main() {
 
     // The panel: a hidden, borderless window that shows ui.html
     let window = WindowBuilder::new()
-        .with_inner_size(LogicalSize::new(320.0, 480.0))
+        .with_inner_size(LogicalSize::new(320.0, 460.0))
         .with_decorations(false)
         .with_resizable(false)
         .with_always_on_top(true)
@@ -82,7 +102,9 @@ fn main() {
     let mut hidden_at = Instant::now();
     let mut tray = None;
     let mut cpu_history = VecDeque::with_capacity(HISTORY);
-    let mut net_history = VecDeque::with_capacity(HISTORY);
+    let mut down_history = VecDeque::with_capacity(HISTORY);
+    let mut up_history = VecDeque::with_capacity(HISTORY);
+    let (mut total_down, mut total_up) = (0u64, 0u64);
     let (mut down_speed, mut up_speed) = (0.0, 0.0);
     let mut disk = disk_usage(&disks);
     let mut disk_checked = Instant::now();
@@ -92,12 +114,7 @@ fn main() {
 
         match event {
             Event::NewEvents(StartCause::Init) => {
-                tray = Some(
-                    TrayIconBuilder::new()
-                        .with_title("Loading…")
-                        .build()
-                        .unwrap(),
-                );
+                tray = Some(TrayIconBuilder::new().with_title("Loading…").build().unwrap());
             }
             // Click the menu bar text to open or close the panel
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
@@ -108,9 +125,17 @@ fn main() {
                 if window.is_visible() {
                     window.set_visible(false);
                 } else if hidden_at.elapsed() > Duration::from_millis(300) {
-                    let x = rect.position.x + rect.size.width as f64 / 2.0
-                        - window.outer_size().width as f64 / 2.0;
-                    let y = rect.position.y + rect.size.height as f64 + 8.0;
+                    let width = window.outer_size().width as f64;
+                    let mut x = rect.position.x + rect.size.width as f64 / 2.0 - width / 2.0;
+                    let screen = window.available_monitors().find(|m| {
+                        let left = m.position().x as f64;
+                        rect.position.x >= left && rect.position.x < left + m.size().width as f64
+                    });
+                    if let Some(m) = screen {
+                        let left = m.position().x as f64;
+                        x = x.min(left + m.size().width as f64 - width - 12.0).max(left + 12.0);
+                    }
+                    let y = rect.position.y + rect.size.height as f64 + 2.0;
                     window.set_outer_position(PhysicalPosition::new(x, y));
                     window.set_visible(true);
                     window.set_focus();
@@ -118,10 +143,7 @@ fn main() {
                 }
             }
             // Clicking anywhere else closes it
-            Event::WindowEvent {
-                event: WindowEvent::Focused(false),
-                ..
-            } => {
+            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => {
                 if window.is_visible() {
                     window.set_visible(false);
                     hidden_at = Instant::now();
@@ -130,11 +152,17 @@ fn main() {
             Event::UserEvent(UserEvent::Ui(msg)) => match msg.as_str() {
                 "quit" => *flow = ControlFlow::Exit,
                 "monitor" => {
-                    let _ = Command::new("open")
-                        .args(["-a", "Activity Monitor"])
-                        .spawn();
+                    let _ = Command::new("open").args(["-a", "Activity Monitor"]).spawn();
                 }
                 "hide" => window.set_visible(false),
+                "copyip" => {
+                    if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
+                        if let Some(mut input) = child.stdin.take() {
+                            let _ = input.write_all(local_ip(&networks).as_bytes());
+                        }
+                        let _ = child.wait();
+                    }
+                }
                 _ => {}
             },
             _ => {}
@@ -157,18 +185,17 @@ fn main() {
                     up += data.transmitted();
                 }
             }
+            total_down += down;
+            total_up += up;
             down_speed = down as f64 / secs;
             up_speed = up as f64 / secs;
 
             push_capped(&mut cpu_history, sys.global_cpu_usage());
-            push_capped(&mut net_history, down_speed);
+            push_capped(&mut down_history, down_speed);
+            push_capped(&mut up_history, up_speed);
 
             if let Some(t) = &tray {
-                t.set_title(Some(format!(
-                    "↓ {}  ↑ {}",
-                    speed(down_speed),
-                    speed(up_speed)
-                )));
+                t.set_title(Some(format!("↓ {}  ↑ {}", speed(down_speed), speed(up_speed))));
             }
 
             // Disk space changes slowly
@@ -185,13 +212,15 @@ fn main() {
             sys.refresh_memory();
             let cores: Vec<f32> = sys.cpus().iter().map(|c| c.usage()).collect();
             let _ = webview.evaluate_script(&format!(
-                "window.update && update({{cpuHist:{cpu_history:?},netHist:{net_history:?},\
+                "window.update && update({{cpuHist:{cpu_history:?},downHist:{down_history:?},upHist:{up_history:?},\
                  cores:{cores:?},ramUsed:{},ramTotal:{},diskUsed:{},diskTotal:{},\
-                 down:{down_speed},up:{up_speed}}})",
+                 down:{down_speed},up:{up_speed},\
+                 totalDown:{total_down},totalUp:{total_up},ip:{:?}}})",
                 sys.used_memory(),
                 sys.total_memory(),
                 disk.0,
                 disk.1,
+                local_ip(&networks),
             ));
         }
 
