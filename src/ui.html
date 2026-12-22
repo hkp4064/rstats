@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; --bg:#eef1f4; --card:#fff; --ink:#18212b; --soft:#687585; --track:#e1e6ec;
+          --cpu:#2f6fed; --ram:#8a4fd8; --disk:#c77700; --net:#0f8f6b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1c2127; --card:#272e37; --ink:#eef2f6; --soft:#98a5b3; --track:#38414c;
+            --cpu:#6c9bff; --ram:#b98cff; --disk:#f0a840; --net:#3fcb9f; } }
+  * { box-sizing:border-box; margin:0; }
+  body { font:13px -apple-system, sans-serif; background:var(--bg); color:var(--ink); padding:10px;
+         user-select:none; font-variant-numeric:tabular-nums; }
+  section { background:var(--card); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+  header { display:flex; justify-content:space-between; font-weight:600; margin-bottom:6px; }
+  header b { font-size:18px; }
+  p { color:var(--soft); margin-top:6px; }
+  .bar { height:8px; border-radius:4px; background:var(--track); overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; }
+  svg { width:100%; height:40px; display:block; }
+  polyline { fill:none; stroke-width:2; vector-effect:non-scaling-stroke; }
+  #cores { display:flex; gap:3px; height:28px; align-items:flex-end; margin-top:6px; }
+  #cores i { flex:1; background:var(--cpu); border-radius:2px; min-height:2px; }
+  footer { display:flex; gap:8px; }
+  button { flex:1; font:inherit; color:var(--ink); background:var(--card); border:0; border-radius:8px; padding:8px; }
+  button:hover { background:var(--track); }
+</style>
+
+<section>
+  <header style="color:var(--cpu)">Processor <b id="cpu">–</b></header>
+  <svg viewBox="0 0 59 100" preserveAspectRatio="none"><polyline id="cpuLine" stroke="var(--cpu)"/></svg>
+  <div id="cores" title="Load on each core"></div>
+</section>
+<section>
+  <header style="color:var(--ram)">Memory <b id="ram">–</b></header>
+  <div class="bar"><i id="ramBar" style="background:var(--ram)"></i></div>
+  <p id="ramText"></p>
+</section>
+<section>
+  <header style="color:var(--disk)">Storage <b id="disk">–</b></header>
+  <div class="bar"><i id="diskBar" style="background:var(--disk)"></i></div>
+  <p id="diskText"></p>
+</section>
+<section>
+  <header style="color:var(--net)">Network</header>
+  <svg viewBox="0 0 59 100" preserveAspectRatio="none"><polyline id="netLine" stroke="var(--net)"/></svg>
+  <p id="netText"></p>
+</section>
+<footer>
+  <button onclick="send('monitor')">Open Activity Monitor</button>
+  <button onclick="send('quit')">Quit</button>
+</footer>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const send = m => window.ipc.postMessage(m);
+  const cpuHist = [], netHist = [];
+  const speed = b => b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB/s' : (b / 1e3).toFixed(0) + ' KB/s';
+
+  function graph(id, hist, value, max) {
+    hist.push(value);
+    if (hist.length > 60) hist.shift();
+    const top = max || Math.max(...hist, 10000);
+    $(id).setAttribute('points',
+      hist.map((v, i) => `${60 - hist.length + i},${98 - v / top * 96}`).join(' '));
+  }
+  function meter(name, used, total) {
+    const pct = (used / total * 100).toFixed(0) + '%';
+    $(name).textContent = pct;
+    $(name + 'Bar').style.width = pct;
+  }
+  function update(s) {
+    $('cpu').textContent = s.cpu.toFixed(0) + '%';
+    graph('cpuLine', cpuHist, s.cpu, 100);
+    $('cores').innerHTML = s.cores.map(c => `<i style="height:${c}%"></i>`).join('');
+    meter('ram', s.ramUsed, s.ramTotal);
+    meter('disk', s.diskUsed, s.diskTotal);
+    const gib = b => (b / 2 ** 30).toFixed(1);
+    $('ramText').textContent = `${gib(s.ramUsed)} of ${gib(s.ramTotal)} GB used`;
+    $('diskText').textContent = `${((s.diskTotal - s.diskUsed) / 1e9).toFixed(0)} GB free of ${(s.diskTotal / 1e9).toFixed(0)} GB`;
+    graph('netLine', netHist, s.down);
+    $('netText').textContent = `Download ${speed(s.down)}, upload ${speed(s.up)}`;
+  }
+  addEventListener('keydown', e => { if (e.key === 'Escape') send('hide'); });
+</script>
