@@ -1,3 +1,10 @@
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, MainThreadMarker};
+use objc2_app_kit::{
+    NSColor, NSFont, NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment, NSTextTab,
+};
+use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSString};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::io::Write;
@@ -11,7 +18,7 @@ use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, WindowBuilderExtMacOS};
 use tao::window::WindowBuilder;
-use tray_icon::{MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use wry::WebViewBuilder;
 
 enum UserEvent {
@@ -24,6 +31,58 @@ fn speed(b: f64) -> String {
         format!("{:.1} MB/s", b / 1e6)
     } else {
         format!("{:.0} KB/s", b / 1e3)
+    }
+}
+
+const MENU_WIDTH: f64 = 160.0;
+
+// Download stays at the left edge and upload at the right edge (a right tab stop)
+fn set_menu_title(tray: &TrayIcon, down: f64, up: f64) {
+    let text = format!("↓ {}\t↑ {}", speed(down), speed(up));
+    tray.set_title(Some(&text));
+    let (Some(mtm), Some(item)) = (MainThreadMarker::new(), tray.ns_status_item()) else {
+        return;
+    };
+    #[allow(unused_unsafe)]
+    unsafe {
+        item.setLength(MENU_WIDTH);
+        let Some(button) = item.button(mtm) else {
+            return;
+        };
+        let tab = NSTextTab::initWithTextAlignment_location_options(
+            NSTextTab::alloc(),
+            NSTextAlignment::Right,
+            MENU_WIDTH - 14.0,
+            &NSDictionary::new(),
+        );
+        let style = NSMutableParagraphStyle::new();
+        style.setTabStops(Some(&NSArray::from_retained_slice(&[tab])));
+        let font = NSFont::monospacedDigitSystemFontOfSize_weight(13.0, NSFontWeightRegular);
+        let color = NSColor::controlTextColor();
+        let values: [&AnyObject; 3] = [&font, &color, &style];
+        let attributes = NSDictionary::from_slices(
+            &[
+                NSFontAttributeName,
+                NSForegroundColorAttributeName,
+                NSParagraphStyleAttributeName,
+            ],
+            &values,
+        );
+        let title = NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &NSString::from_str(&text),
+            Some(&attributes),
+        );
+        button.setAttributedTitle(&title);
+    }
+}
+
+// Keep the menu bar item highlighted while the panel is open
+fn highlight(tray: &TrayIcon, on: bool) {
+    if let (Some(mtm), Some(item)) = (MainThreadMarker::new(), tray.ns_status_item()) {
+        if let Some(button) = item.button(mtm) {
+            button.highlight(on);
+        }
     }
 }
 
@@ -63,9 +122,9 @@ fn top_processes(sys: &System, by_memory: bool) -> String {
         } else {
             process.cpu_usage() as f64
         };
-        *totals
-            .entry(process.name().to_string_lossy().into_owned())
-            .or_default() += value;
+        let name = process.name().to_string_lossy();
+        let app = name.split(" Helper").next().unwrap_or_default().to_string();
+        *totals.entry(app).or_default() += value;
     }
     let mut list: Vec<_> = totals.into_iter().collect();
     list.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -141,7 +200,8 @@ fn main() {
 
         match event {
             Event::NewEvents(StartCause::Init) => {
-                tray = Some(TrayIconBuilder::new().with_title("Loading…").build().unwrap());
+                let icon = TrayIconBuilder::new().with_title("Loading…").build().unwrap();
+                tray = Some(icon);
             }
             // Click the menu bar text to open or close the panel
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
@@ -153,7 +213,7 @@ fn main() {
                     window.set_visible(false);
                 } else if hidden_at.elapsed() > Duration::from_millis(300) {
                     let width = window.outer_size().width as f64;
-                    let mut x = rect.position.x + rect.size.width as f64 / 2.0 - width / 2.0;
+                    let mut x = rect.position.x + rect.size.width as f64 - width;
                     let screen = window.available_monitors().find(|m| {
                         let left = m.position().x as f64;
                         rect.position.x >= left && rect.position.x < left + m.size().width as f64
@@ -162,7 +222,7 @@ fn main() {
                         let left = m.position().x as f64;
                         x = x.min(left + m.size().width as f64 - width - 12.0).max(left + 12.0);
                     }
-                    let y = rect.position.y + rect.size.height as f64 + 2.0;
+                    let y = rect.position.y + rect.size.height as f64;
                     window.set_outer_position(PhysicalPosition::new(x, y));
                     window.set_visible(true);
                     window.set_focus();
@@ -231,7 +291,7 @@ fn main() {
             push_capped(&mut up_history, up_speed);
 
             if let Some(t) = &tray {
-                t.set_title(Some(format!("↓ {}  ↑ {}", speed(down_speed), speed(up_speed))));
+                set_menu_title(t, down_speed, up_speed);
             }
 
             // Disk space changes slowly
@@ -276,6 +336,10 @@ fn main() {
                 sys.total_swap(),
                 local_ip(&networks),
             ));
+        }
+
+        if let Some(t) = &tray {
+            highlight(t, window.is_visible());
         }
 
         if *flow != ControlFlow::Exit {
