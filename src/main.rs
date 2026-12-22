@@ -6,7 +6,7 @@ use sysinfo::{Disks, Networks, System};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, WindowBuilderExtMacOS};
 use tao::window::WindowBuilder;
 use tray_icon::{MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use wry::WebViewBuilder;
@@ -14,6 +14,16 @@ use wry::WebViewBuilder;
 enum UserEvent {
     Tray(TrayIconEvent),
     Ui(String),
+}
+
+// Padded with digit-width spaces so the menu bar text doesn't jump around
+fn speed(b: f64) -> String {
+    let s = if b >= 1e6 {
+        format!("{:.1} MB/s", b / 1e6)
+    } else {
+        format!("{:.0} KB/s", b / 1e3)
+    };
+    format!("{s:>8}").replace(' ', "\u{2007}")
 }
 
 fn main() {
@@ -27,16 +37,19 @@ fn main() {
 
     // The panel: a hidden, borderless window that shows ui.html
     let window = WindowBuilder::new()
-        .with_inner_size(LogicalSize::new(320.0, 500.0))
+        .with_inner_size(LogicalSize::new(320.0, 480.0))
         .with_decorations(false)
         .with_resizable(false)
         .with_always_on_top(true)
         .with_visible(false)
+        .with_transparent(true)
+        .with_has_shadow(false)
         .build(&event_loop)
         .unwrap();
 
     let proxy = event_loop.create_proxy();
     let webview = WebViewBuilder::new()
+        .with_transparent(true)
         .with_html(include_str!("ui.html"))
         .with_ipc_handler(move |req| {
             let _ = proxy.send_event(UserEvent::Ui(req.body().clone()));
@@ -129,10 +142,13 @@ fn main() {
 
             let cpu = sys.global_cpu_usage();
             let cores: Vec<f32> = sys.cpus().iter().map(|c| c.usage()).collect();
-            let ram = sys.used_memory() as f64 / sys.total_memory() as f64 * 100.0;
 
             if let Some(t) = &tray {
-                t.set_title(Some(format!("CPU {cpu:.0}%  RAM {ram:.0}%")));
+                t.set_title(Some(format!(
+                    "↓ {}  ↑ {}",
+                    speed(down as f64 / secs),
+                    speed(up as f64 / secs)
+                )));
             }
             let _ = webview.evaluate_script(&format!(
                 "window.update && update({{cpu:{cpu},cores:{cores:?},ramUsed:{},ramTotal:{},\
