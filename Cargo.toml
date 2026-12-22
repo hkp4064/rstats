@@ -1,11 +1,14 @@
 [package]
 name = "rstats"
-version = "0.2.1"
+version = "1.0.0"
 edition = "2024"
 description = "macOS menu bar system monitor"
 license = "MIT"
 
 [dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3.2"
 sysinfo = "0.40.5"
 tao = "0.38.0"
 tray-icon = "0.28.0"
