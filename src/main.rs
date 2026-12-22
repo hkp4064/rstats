@@ -18,12 +18,11 @@ enum UserEvent {
 
 // Padded with digit-width spaces so the menu bar text doesn't jump around
 fn speed(b: f64) -> String {
-    let s = if b >= 1e6 {
+    if b >= 1e6 {
         format!("{:.1} MB/s", b / 1e6)
     } else {
         format!("{:.0} KB/s", b / 1e3)
-    };
-    format!("{s:>8}").replace(' ', "\u{2007}")
+    }
 }
 
 fn main() {
