@@ -2,6 +2,8 @@
 name = "rstats"
 version = "0.1.0"
 edition = "2024"
+description = "macOS menu bar system monitor"
+license = "MIT"
 
 [dependencies]
 sysinfo = "0.40.5"
