@@ -37,6 +37,10 @@
   dl { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; }
   dt { color:var(--soft); } dd { text-align:right; }
   #ip { cursor:pointer; }
+  ol { list-style:none; padding:0; }
+  li { display:flex; justify-content:space-between; gap:12px; padding:3px 0; }
+  li span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .action { flex:none; }
 </style>
 
 <main>
@@ -56,14 +60,21 @@
 
 <div class="tab" hidden>
   <section class="grow"><header style="color:var(--cpu)"><span><svg class="icon" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>Processor</span> <b id="cpu">–</b></header><svg viewBox="0 0 59 100" preserveAspectRatio="none"><polyline id="cpuLine" stroke="var(--cpu)"/></svg><div id="cores" title="Load on each core"></div></section>
+  <section><header title="100% is one full core">Top apps by CPU</header><ol id="topCpu"></ol></section>
 </div>
 
 <div class="tab" hidden>
-  <section><header style="color:var(--ram)"><span><svg class="icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="10" rx="1"/><path d="M6 11v2M10 11v2M14 11v2M18 11v2M6 17v3M12 17v3M18 17v3"/></svg>Memory</span> <b id="ram">–</b></header><div class="bar"><i id="ramBar" style="background:var(--ram)"></i></div><p id="ramText"></p></section>
+  <section><header style="color:var(--ram)"><span><svg class="icon" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="10" rx="1"/><path d="M6 11v2M10 11v2M14 11v2M18 11v2M6 17v3M12 17v3M18 17v3"/></svg>Memory</span> <b id="ram">–</b></header><div class="bar"><i id="ramBar" style="background:var(--ram)"></i></div><p id="ramText"></p><p id="swapText"></p></section>
+  <section class="grow"><header>Top apps by memory</header><ol id="topRam"></ol></section>
 </div>
 
 <div class="tab" hidden>
   <section><header style="color:var(--disk)"><span><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 14h18M7 17h.01"/></svg>Storage</span> <b id="disk">–</b></header><div class="bar"><i id="diskBar" style="background:var(--disk)"></i></div><p id="diskText"></p></section>
+  <section><dl>
+    <dt>Reading</dt><dd id="read"></dd>
+    <dt>Writing</dt><dd id="write"></dd>
+  </dl></section>
+  <button class="action" onclick="send('storage')">Open Storage Settings</button>
 </div>
 
 <footer>
@@ -79,6 +90,8 @@
   function show(n) {
     tabs.forEach((t, i) => t.classList.toggle('on', i === n));
     pages.forEach((p, i) => p.hidden = i !== n);
+    $('topCpu').textContent = $('topRam').textContent = '';
+    send('tab' + n);
   }
   tabs.forEach((t, i) => t.onclick = () => show(i));
   addEventListener('keydown', e => {
@@ -100,6 +113,17 @@
     $(name).textContent = pct;
     $(name + 'Bar').style.width = pct;
   }
+  // textContent, so an app name is never treated as HTML
+  function list(id, rows, format) {
+    $(id).replaceChildren(...rows.map(([name, value]) => {
+      const li = document.createElement('li');
+      const a = document.createElement('span'), b = document.createElement('b');
+      a.textContent = name;
+      b.textContent = format(value);
+      li.append(a, b);
+      return li;
+    }));
+  }
   function copyIp() {
     send('copyip');
     $('ip').textContent = 'Copied';
@@ -118,8 +142,13 @@
     graph('cpuLine', s.cpuHist, 100);
     $('cores').innerHTML = s.cores.map(c => `<i style="height:${c}%"></i>`).join('');
     meter('ram', s.ramUsed, s.ramTotal);
+    if (!pages[1].hidden) list('topCpu', s.top, v => v.toFixed(1) + '%');
+    if (!pages[2].hidden) list('topRam', s.top, v => size(v));
+    $('swapText').textContent = `Swap: ${gib(s.swapUsed)} of ${gib(s.swapTotal)} GB`;
+    $('read').textContent = speed(s.read);
+    $('write').textContent = speed(s.write);
     meter('disk', s.diskUsed, s.diskTotal);
-    $('ramText').textContent = `${gib(s.ramUsed)} of ${gib(s.ramTotal)} GB used`;
+    $('ramText').textContent = `${gib(s.ramUsed)} of ${gib(s.ramTotal)} GB used, ${gib(s.ramTotal - s.ramUsed)} GB free`;
     $('diskText').textContent = `${((s.diskTotal - s.diskUsed) / 1e9).toFixed(0)} GB free of ${(s.diskTotal / 1e9).toFixed(0)} GB`;
   }
 </script>

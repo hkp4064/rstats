@@ -1,11 +1,11 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use sysinfo::{Disks, Networks, System};
+use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -52,6 +52,29 @@ fn local_ip(networks: &Networks) -> String {
         }
     }
     String::new()
+}
+
+// Top 5 apps as a JS array; processes with the same name are added together
+fn top_processes(sys: &System, by_memory: bool) -> String {
+    let mut totals: HashMap<String, f64> = HashMap::new();
+    for process in sys.processes().values() {
+        let value = if by_memory {
+            process.memory() as f64
+        } else {
+            process.cpu_usage() as f64
+        };
+        *totals
+            .entry(process.name().to_string_lossy().into_owned())
+            .or_default() += value;
+    }
+    let mut list: Vec<_> = totals.into_iter().collect();
+    list.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let rows: Vec<String> = list
+        .iter()
+        .take(5)
+        .map(|(name, value)| format!("[{name:?},{value}]"))
+        .collect();
+    format!("[{}]", rows.join(","))
 }
 
 // (used, total) bytes of the main drive
@@ -108,6 +131,10 @@ fn main() {
     let (mut down_speed, mut up_speed) = (0.0, 0.0);
     let mut disk = disk_usage(&disks);
     let mut disk_checked = Instant::now();
+    let mut tab = 0u8; // 0 network, 1 CPU, 2 memory, 3 storage
+    let mut top = String::from("[]");
+    let mut io_checked = Instant::now();
+    let (mut read_speed, mut write_speed) = (0.0, 0.0);
 
     event_loop.run(move |event, _, flow| {
         let mut redraw = false;
@@ -155,6 +182,15 @@ fn main() {
                     let _ = Command::new("open").args(["-a", "Activity Monitor"]).spawn();
                 }
                 "hide" => window.set_visible(false),
+                "tab0" | "tab1" | "tab2" | "tab3" => {
+                    tab = msg.as_bytes()[3] - b'0';
+                    redraw = true;
+                }
+                "storage" => {
+                    let _ = Command::new("open")
+                        .arg("x-apple.systempreferences:com.apple.settings.Storage")
+                        .spawn();
+                }
                 "copyip" => {
                     if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
                         if let Some(mut input) = child.stdin.take() {
@@ -210,16 +246,34 @@ fn main() {
         // Touch the web view only while the panel is open
         if redraw && window.is_visible() {
             sys.refresh_memory();
+            // Costly reads happen only for the tab being viewed
+            if tab == 1 || tab == 2 {
+                sys.refresh_processes(ProcessesToUpdate::All, true);
+                top = top_processes(&sys, tab == 2);
+            }
+            if tab == 3 && io_checked.elapsed() >= Duration::from_secs(1) {
+                disks.refresh(true);
+                let secs = io_checked.elapsed().as_secs_f64();
+                io_checked = Instant::now();
+                if let Some(d) = disks.iter().find(|d| d.mount_point() == Path::new("/")) {
+                    read_speed = d.usage().read_bytes as f64 / secs;
+                    write_speed = d.usage().written_bytes as f64 / secs;
+                }
+                disk = disk_usage(&disks);
+            }
             let cores: Vec<f32> = sys.cpus().iter().map(|c| c.usage()).collect();
             let _ = webview.evaluate_script(&format!(
                 "window.update && update({{cpuHist:{cpu_history:?},downHist:{down_history:?},upHist:{up_history:?},\
                  cores:{cores:?},ramUsed:{},ramTotal:{},diskUsed:{},diskTotal:{},\
                  down:{down_speed},up:{up_speed},\
-                 totalDown:{total_down},totalUp:{total_up},ip:{:?}}})",
+                 totalDown:{total_down},totalUp:{total_up},\
+                 swapUsed:{},swapTotal:{},read:{read_speed},write:{write_speed},top:{top},ip:{:?}}})",
                 sys.used_memory(),
                 sys.total_memory(),
                 disk.0,
                 disk.1,
+                sys.used_swap(),
+                sys.total_swap(),
                 local_ip(&networks),
             ));
         }
