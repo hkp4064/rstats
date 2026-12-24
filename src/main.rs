@@ -7,10 +7,12 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSString};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
 use tao::dpi::{LogicalSize, PhysicalPosition};
@@ -24,6 +26,7 @@ use wry::WebViewBuilder;
 enum UserEvent {
     Tray(TrayIconEvent),
     Ui(String),
+    SpeedTest(String),
 }
 
 fn speed(b: f64) -> String {
@@ -86,7 +89,7 @@ fn highlight(tray: &TrayIcon, on: bool) {
     }
 }
 
-const HISTORY: usize = 60; // 60 samples x 2 s = last 2 minutes
+const HISTORY: usize = 120; // 120 samples x 1 s = last 2 minutes
 
 fn push_capped<T>(history: &mut VecDeque<T>, value: T) {
     if history.len() == HISTORY {
@@ -136,6 +139,63 @@ fn top_processes(sys: &System, by_memory: bool) -> String {
     format!("[{}]", rows.join(","))
 }
 
+// Reads one number from the JSON printed by `networkQuality -c`
+fn json_number(json: &str, key: &str) -> Option<f64> {
+    let after = json.split(&format!("\"{key}\"")).nth(1)?;
+    let value = after.trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+    value.split([',', '\n', '}']).next()?.trim().parse().ok()
+}
+
+const SPEED_TEST_LIMIT: Duration = Duration::from_secs(90);
+
+// Uses Apple's built-in test on its own thread.
+// The test is killed if it takes too long or is cancelled, so it can't keep using data
+fn run_speed_test(cancel: &AtomicBool) -> String {
+    let failed = || "speedResult()".to_string();
+    let Ok(mut child) = Command::new("/usr/bin/networkQuality")
+        .arg("-c")
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return failed();
+    };
+    // Read while it runs, so a full pipe can't freeze the test
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut json = String::new();
+        if let Some(mut out) = stdout {
+            let _ = out.read_to_string(&mut json);
+        }
+        json
+    });
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if !cancel.load(Ordering::Relaxed) && started.elapsed() < SPEED_TEST_LIMIT => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return failed();
+            }
+        }
+    }
+    let json = reader.join().unwrap_or_default();
+    match (
+        json_number(&json, "dl_throughput"),
+        json_number(&json, "ul_throughput"),
+    ) {
+        (Some(down), Some(up)) => {
+            let ping = json_number(&json, "base_rtt").unwrap_or(0.0);
+            format!("speedResult({down},{up},{ping})")
+        }
+        _ => "speedResult()".to_string(),
+    }
+}
+
 // (used, total) bytes of the main drive
 fn disk_usage(disks: &Disks) -> (u64, u64) {
     disks
@@ -156,7 +216,7 @@ fn main() {
 
     // The panel: a hidden, borderless window that shows ui.html
     let window = WindowBuilder::new()
-        .with_inner_size(LogicalSize::new(320.0, 460.0))
+        .with_inner_size(LogicalSize::new(320.0, 520.0))
         .with_decorations(false)
         .with_resizable(false)
         .with_always_on_top(true)
@@ -180,9 +240,13 @@ fn main() {
     let mut networks = Networks::new_with_refreshed_list().expect("cannot read networks");
     let mut disks = Disks::new_with_refreshed_list().expect("cannot read disks");
     let mut last = Instant::now();
-    let mut next = Instant::now() + Duration::from_secs(2);
+    let mut next = Instant::now() + Duration::from_secs(1);
     let mut hidden_at = Instant::now();
     let mut tray = None;
+    let speed_proxy = event_loop.create_proxy();
+    let mut testing = false;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut test_thread = None;
     let mut cpu_history = VecDeque::with_capacity(HISTORY);
     let mut down_history = VecDeque::with_capacity(HISTORY);
     let mut up_history = VecDeque::with_capacity(HISTORY);
@@ -236,12 +300,41 @@ fn main() {
                     hidden_at = Instant::now();
                 }
             }
+            Event::UserEvent(UserEvent::SpeedTest(script)) => {
+                testing = false;
+                let _ = webview.evaluate_script(&script);
+            }
             Event::UserEvent(UserEvent::Ui(msg)) => match msg.as_str() {
-                "quit" => *flow = ControlFlow::Exit,
+                "quit" => {
+                    // Stop a running test first, or it would outlive the app
+                    cancel.store(true, Ordering::Relaxed);
+                    if let Some(thread) = test_thread.take() {
+                        let _ = std::thread::JoinHandle::join(thread);
+                    }
+                    *flow = ControlFlow::Exit;
+                }
+                "cancel" => cancel.store(true, Ordering::Relaxed),
                 "monitor" => {
                     let _ = Command::new("open").args(["-a", "Activity Monitor"]).spawn();
                 }
                 "hide" => window.set_visible(false),
+                "reset" => {
+                    down_history.clear();
+                    up_history.clear();
+                    cpu_history.clear();
+                    total_down = 0;
+                    total_up = 0;
+                    redraw = true;
+                }
+                "speedtest" if !testing => {
+                    testing = true;
+                    cancel.store(false, Ordering::Relaxed);
+                    let flag = cancel.clone();
+                    let proxy = speed_proxy.clone();
+                    test_thread = Some(std::thread::spawn(move || {
+                        let _ = proxy.send_event(UserEvent::SpeedTest(run_speed_test(&flag)));
+                    }));
+                }
                 "tab0" | "tab1" | "tab2" | "tab3" => {
                     tab = msg.as_bytes()[3] - b'0';
                     redraw = true;
@@ -264,9 +357,9 @@ fn main() {
             _ => {}
         }
 
-        // Every 2 s: only what the menu bar and the graphs need
+        // Every second: only what the menu bar and the graphs need
         if Instant::now() >= next {
-            next = Instant::now() + Duration::from_secs(2);
+            next = Instant::now() + Duration::from_secs(1);
             sys.refresh_cpu_usage();
             networks.refresh(true);
 

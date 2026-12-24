@@ -7,7 +7,7 @@
     :root { --bg:#1c2127; --card:#272e37; --ink:#eef2f6; --soft:#98a5b3; --track:#38414c;
             --cpu:#6c9bff; --ram:#b98cff; --disk:#f0a840; --net:#3fcb9f; } }
   * { box-sizing:border-box; margin:0; }
-  main { height:100vh; padding:10px; background:var(--bg); border:1px solid var(--track); border-radius:16px; overflow:hidden; }
+  main { height:100vh; padding:10px; background:var(--bg); border:1px solid var(--track); border-radius:0 0 16px 16px; overflow:hidden; }
   .icon { display:inline; width:15px; height:15px; margin-right:6px; vertical-align:-3px; fill:none;
           stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   body { font:13px -apple-system, sans-serif; color:var(--ink);
@@ -42,6 +42,9 @@
   li b { flex:none; white-space:nowrap; }
   li span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   .action { flex:none; }
+  .row { display:flex; gap:8px; margin-top:8px; }
+  .row button { background:var(--track); padding:6px; }
+  button:disabled { opacity:.5; }
 </style>
 
 <main>
@@ -50,17 +53,22 @@
 </nav>
 
 <div class="tab">
-  <section class="grow"><header style="color:var(--net)"><span><svg class="icon" viewBox="0 0 24 24"><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/></svg>Download</span> <b id="down">–</b></header><svg viewBox="0 0 59 100" preserveAspectRatio="none"><polyline id="downLine" stroke="var(--net)"/></svg><p id="downPeak"></p></section>
-  <section class="grow"><header style="color:var(--cpu)"><span><svg class="icon" viewBox="0 0 24 24"><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/></svg>Upload</span> <b id="up">–</b></header><svg viewBox="0 0 59 100" preserveAspectRatio="none"><polyline id="upLine" stroke="var(--cpu)"/></svg><p id="upPeak"></p></section>
+  <section class="grow"><header style="color:var(--net)"><span><svg class="icon" viewBox="0 0 24 24"><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/></svg>Download</span> <b id="down">–</b></header><svg viewBox="0 0 119 100" preserveAspectRatio="none"><polyline id="downLine" stroke="var(--net)"/></svg><p id="downPeak"></p></section>
+  <section class="grow"><header style="color:var(--cpu)"><span><svg class="icon" viewBox="0 0 24 24"><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/></svg>Upload</span> <b id="up">–</b></header><svg viewBox="0 0 119 100" preserveAspectRatio="none"><polyline id="upLine" stroke="var(--cpu)"/></svg><p id="upPeak"></p></section>
   <section><dl>
-    <dt>Downloaded since launch</dt><dd id="totalDown"></dd>
-    <dt>Uploaded since launch</dt><dd id="totalUp"></dd>
+    <dt>Downloaded</dt><dd id="totalDown"></dd>
+    <dt>Uploaded</dt><dd id="totalUp"></dd>
     <dt>Local IP</dt><dd id="ip" title="Click to copy" onclick="copyIp()"></dd>
-  </dl></section>
+    <dt title="Uses Apple's servers">Speed test</dt><dd id="result">Not run</dd>
+  </dl>
+  <div class="row">
+    <button id="test" onclick="speedTest()" title="Uses real data. Stops after 45 seconds at most">Run speed test</button>
+    <button onclick="send('reset')">Reset stats</button>
+  </div></section>
 </div>
 
 <div class="tab" hidden>
-  <section class="grow"><header style="color:var(--cpu)"><span><svg class="icon" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>Processor</span> <b id="cpu">–</b></header><svg viewBox="0 0 59 100" preserveAspectRatio="none"><polyline id="cpuLine" stroke="var(--cpu)"/></svg><div id="cores" title="Load on each core"></div></section>
+  <section class="grow"><header style="color:var(--cpu)"><span><svg class="icon" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>Processor</span> <b id="cpu">–</b></header><svg viewBox="0 0 119 100" preserveAspectRatio="none"><polyline id="cpuLine" stroke="var(--cpu)"/></svg><div id="cores" title="Load on each core"></div></section>
   <section><header title="100% is one full core">Top apps by CPU</header><ol id="topCpu"></ol></section>
 </div>
 
@@ -107,7 +115,7 @@
   function graph(id, hist, max) {
     const top = max || Math.max(...hist, 10000);
     $(id).setAttribute('points',
-      hist.map((v, i) => `${60 - hist.length + i},${98 - v / top * 96}`).join(' '));
+      hist.map((v, i) => `${120 - hist.length + i},${98 - v / top * 96}`).join(' '));
   }
   function meter(name, used, total) {
     const pct = (used / total * 100).toFixed(0) + '%';
@@ -124,6 +132,19 @@
       li.append(a, b);
       return li;
     }));
+  }
+  function speedTest() {
+    if ($('test').textContent === 'Cancel test') return send('cancel');
+    $('test').textContent = 'Cancel test';
+    $('result').textContent = 'Testing…';
+    send('speedtest');
+  }
+  // Values arrive in bits per second
+  function speedResult(down, up, ping) {
+    $('test').textContent = 'Run speed test';
+    const mbps = b => (b / 1e6).toFixed(1);
+    $('result').textContent = down === undefined ? 'Stopped or failed'
+      : `↓ ${mbps(down)}  ↑ ${mbps(up)} Mbps, ${ping.toFixed(0)} ms`;
   }
   function copyIp() {
     send('copyip');
