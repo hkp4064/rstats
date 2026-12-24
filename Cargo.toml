@@ -1,6 +1,6 @@
 [package]
 name = "rstats"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "macOS menu bar system monitor"
 license = "MIT"
