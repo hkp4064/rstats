@@ -1,0 +1,22 @@
+name: Build
+on:
+  push:
+    branches: [cross-platform]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rstats-${{ matrix.os }}
+          path: |
+            target/release/rstats
+            target/release/rstats.exe
