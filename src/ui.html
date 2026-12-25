@@ -138,8 +138,8 @@
     // Windows rounds the window itself
     Object.assign(document.querySelector('main').style, { borderRadius: '0', border: '0' });
     document.querySelector('footer button').lastChild.textContent = 'Task Manager';
-    $('test').disabled = true;
-    $('result').textContent = 'Not on Windows yet';
+    document.querySelector('dt[title]').title = "Uses Cloudflare's servers";
+    $('test').title = 'Uses up to about 60 MB of data';
   }
   function speedTest() {
     if ($('test').textContent === 'Cancel test') return send('cancel');
