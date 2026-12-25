@@ -1,16 +1,9 @@
-use objc2::runtime::AnyObject;
-use objc2::{AnyThread, MainThreadMarker};
-use objc2_app_kit::{
-    NSColor, NSFont, NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment, NSTextTab,
-};
-use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSString};
+mod platform;
+
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsStr;
-use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -18,9 +11,8 @@ use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, WindowBuilderExtMacOS};
 use tao::window::WindowBuilder;
-use tray_icon::{MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use wry::WebViewBuilder;
 
 enum UserEvent {
@@ -37,58 +29,6 @@ fn speed(b: f64) -> String {
     }
 }
 
-const MENU_WIDTH: f64 = 160.0;
-
-// Download stays at the left edge and upload at the right edge (a right tab stop)
-fn set_menu_title(tray: &TrayIcon, down: f64, up: f64) {
-    let text = format!("↓ {}\t↑ {}", speed(down), speed(up));
-    tray.set_title(Some(&text));
-    let (Some(mtm), Some(item)) = (MainThreadMarker::new(), tray.ns_status_item()) else {
-        return;
-    };
-    #[allow(unused_unsafe)]
-    unsafe {
-        item.setLength(MENU_WIDTH);
-        let Some(button) = item.button(mtm) else {
-            return;
-        };
-        let tab = NSTextTab::initWithTextAlignment_location_options(
-            NSTextTab::alloc(),
-            NSTextAlignment::Right,
-            MENU_WIDTH - 14.0,
-            &NSDictionary::new(),
-        );
-        let style = NSMutableParagraphStyle::new();
-        style.setTabStops(Some(&NSArray::from_retained_slice(&[tab])));
-        let font = NSFont::monospacedDigitSystemFontOfSize_weight(13.0, NSFontWeightRegular);
-        let color = NSColor::controlTextColor();
-        let values: [&AnyObject; 3] = [&font, &color, &style];
-        let attributes = NSDictionary::from_slices(
-            &[
-                NSFontAttributeName,
-                NSForegroundColorAttributeName,
-                NSParagraphStyleAttributeName,
-            ],
-            &values,
-        );
-        let title = NSAttributedString::initWithString_attributes(
-            NSAttributedString::alloc(),
-            &NSString::from_str(&text),
-            Some(&attributes),
-        );
-        button.setAttributedTitle(&title);
-    }
-}
-
-// Keep the menu bar item highlighted while the panel is open
-fn highlight(tray: &TrayIcon, on: bool) {
-    if let (Some(mtm), Some(item)) = (MainThreadMarker::new(), tray.ns_status_item()) {
-        if let Some(button) = item.button(mtm) {
-            button.highlight(on);
-        }
-    }
-}
-
 const HISTORY: usize = 120; // 120 samples x 1 s = last 2 minutes
 
 fn push_capped<T>(history: &mut VecDeque<T>, value: T) {
@@ -102,7 +42,7 @@ fn push_capped<T>(history: &mut VecDeque<T>, value: T) {
 fn local_ip(networks: &Networks) -> String {
     for (name, data) in networks {
         let name: &OsStr = name.as_ref();
-        if !name.to_string_lossy().starts_with("en") {
+        if !platform::is_physical_network(&name.to_string_lossy()) {
             continue;
         }
         for net in data.ip_networks() {
@@ -139,87 +79,18 @@ fn top_processes(sys: &System, by_memory: bool) -> String {
     format!("[{}]", rows.join(","))
 }
 
-// Reads one number from the JSON printed by `networkQuality -c`
-fn json_number(json: &str, key: &str) -> Option<f64> {
-    let after = json.split(&format!("\"{key}\"")).nth(1)?;
-    let value = after.trim_start_matches(|c: char| c == ':' || c.is_whitespace());
-    value.split([',', '\n', '}']).next()?.trim().parse().ok()
-}
-
-const SPEED_TEST_LIMIT: Duration = Duration::from_secs(90);
-
-// Uses Apple's built-in test on its own thread.
-// The test is killed if it takes too long or is cancelled, so it can't keep using data
-fn run_speed_test(cancel: &AtomicBool) -> String {
-    let failed = |reason: &str| format!("speedFailed({reason:?})");
-    let Ok(mut child) = Command::new("/usr/bin/networkQuality")
-        .args(["-c", "-M", "30"]) // JSON output, finish within 30 s
-        .stdout(Stdio::piped())
-        .spawn()
-    else {
-        return failed("Could not start the test");
-    };
-    // Read while it runs, so a full pipe can't freeze the test
-    let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut json = String::new();
-        if let Some(mut out) = stdout {
-            let _ = out.read_to_string(&mut json);
-        }
-        json
-    });
-
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if !cancel.load(Ordering::Relaxed) && started.elapsed() < SPEED_TEST_LIMIT => {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            state => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return failed(if cancel.load(Ordering::Relaxed) {
-                    "Cancelled"
-                } else if state.is_err() {
-                    "Lost track of the test"
-                } else {
-                    "Timed out"
-                });
-            }
-        }
-    }
-    let json = reader.join().unwrap_or_default();
-    match (
-        json_number(&json, "dl_throughput"),
-        json_number(&json, "ul_throughput"),
-    ) {
-        (Some(down), Some(up)) => {
-            let ping = json_number(&json, "base_rtt").unwrap_or(0.0);
-            format!("speedResult({down},{up},{ping})")
-        }
-        _ => {
-            eprintln!("networkQuality output:\n{json}"); // shows in the terminal with cargo run
-            match json_number(&json, "error_code") {
-                Some(code) => failed(&format!("Failed (error {code})")),
-                None => failed("Failed: no result"),
-            }
-        }
-    }
-}
-
 // (used, total) bytes of the main drive
 fn disk_usage(disks: &Disks) -> (u64, u64) {
     disks
         .iter()
-        .find(|d| d.mount_point() == Path::new("/"))
+        .find(|d| d.mount_point() == Path::new(platform::MAIN_DISK))
         .map(|d| (d.total_space() - d.available_space(), d.total_space()))
         .unwrap_or((0, 1))
 }
 
 fn main() {
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-    event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    platform::setup_event_loop(&mut event_loop);
 
     let proxy = event_loop.create_proxy();
     TrayIconEvent::set_event_handler(Some(move |e| {
@@ -227,16 +98,14 @@ fn main() {
     }));
 
     // The panel: a hidden, borderless window that shows ui.html
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new()
         .with_inner_size(LogicalSize::new(320.0, 520.0))
         .with_decorations(false)
         .with_resizable(false)
         .with_always_on_top(true)
         .with_visible(false)
-        .with_transparent(true)
-        .with_has_shadow(false)
-        .build(&event_loop)
-        .unwrap();
+        .with_transparent(true);
+    let window = platform::setup_window(builder).build(&event_loop).unwrap();
 
     let proxy = event_loop.create_proxy();
     let webview = WebViewBuilder::new()
@@ -326,9 +195,7 @@ fn main() {
                     *flow = ControlFlow::Exit;
                 }
                 "cancel" => cancel.store(true, Ordering::Relaxed),
-                "monitor" => {
-                    let _ = Command::new("open").args(["-a", "Activity Monitor"]).spawn();
-                }
+                "monitor" => platform::open_task_manager(),
                 "hide" => window.set_visible(false),
                 "reset" => {
                     down_history.clear();
@@ -344,26 +211,15 @@ fn main() {
                     let flag = cancel.clone();
                     let proxy = speed_proxy.clone();
                     test_thread = Some(std::thread::spawn(move || {
-                        let _ = proxy.send_event(UserEvent::SpeedTest(run_speed_test(&flag)));
+                        let _ = proxy.send_event(UserEvent::SpeedTest(platform::run_speed_test(&flag)));
                     }));
                 }
                 "tab0" | "tab1" | "tab2" | "tab3" => {
                     tab = msg.as_bytes()[3] - b'0';
                     redraw = true;
                 }
-                "storage" => {
-                    let _ = Command::new("open")
-                        .arg("x-apple.systempreferences:com.apple.settings.Storage")
-                        .spawn();
-                }
-                "copyip" => {
-                    if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
-                        if let Some(mut input) = child.stdin.take() {
-                            let _ = input.write_all(local_ip(&networks).as_bytes());
-                        }
-                        let _ = child.wait();
-                    }
-                }
+                "storage" => platform::open_storage_settings(),
+                "copyip" => platform::copy_to_clipboard(&local_ip(&networks)),
                 _ => {}
             },
             _ => {}
@@ -381,7 +237,7 @@ fn main() {
             let (mut down, mut up) = (0u64, 0u64);
             for (name, data) in &networks {
                 let name: &OsStr = name.as_ref();
-                if name.to_string_lossy().starts_with("en") {
+                if platform::is_physical_network(&name.to_string_lossy()) {
                     down += data.received();
                     up += data.transmitted();
                 }
@@ -396,7 +252,7 @@ fn main() {
             push_capped(&mut up_history, up_speed);
 
             if let Some(t) = &tray {
-                set_menu_title(t, down_speed, up_speed);
+                platform::set_menu_title(t, down_speed, up_speed);
             }
 
             // Disk space changes slowly
@@ -420,7 +276,7 @@ fn main() {
                 disks.refresh(true);
                 let secs = io_checked.elapsed().as_secs_f64();
                 io_checked = Instant::now();
-                if let Some(d) = disks.iter().find(|d| d.mount_point() == Path::new("/")) {
+                if let Some(d) = disks.iter().find(|d| d.mount_point() == Path::new(platform::MAIN_DISK)) {
                     read_speed = d.usage().read_bytes as f64 / secs;
                     write_speed = d.usage().written_bytes as f64 / secs;
                 }
@@ -444,7 +300,7 @@ fn main() {
         }
 
         if let Some(t) = &tray {
-            highlight(t, window.is_visible());
+            platform::highlight(t, window.is_visible());
         }
 
         if *flow != ControlFlow::Exit {

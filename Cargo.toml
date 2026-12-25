@@ -6,10 +6,12 @@ description = "macOS menu bar system monitor"
 license = "MIT"
 
 [dependencies]
-objc2 = "0.6"
-objc2-app-kit = "0.3"
-objc2-foundation = "0.3"
 sysinfo = "0.40.5"
 tao = "0.38.0"
 tray-icon = "0.28.0"
 wry = "0.58.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
