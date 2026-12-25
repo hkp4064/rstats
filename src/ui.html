@@ -10,7 +10,7 @@
   main { height:100vh; padding:10px; background:var(--bg); border:1px solid var(--track); border-radius:16px 16px 16px 16px; overflow:hidden; }
   .icon { display:inline; width:15px; height:15px; margin-right:6px; vertical-align:-3px; fill:none;
           stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
-  body { font:13px -apple-system, sans-serif; color:var(--ink);
+  body { font:13px -apple-system, 'Segoe UI', sans-serif; color:var(--ink);
          user-select:none; font-variant-numeric:tabular-nums; }
   section { background:var(--card); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
   header { display:flex; justify-content:space-between; font-weight:600; margin-bottom:6px; }
@@ -87,7 +87,7 @@
 </div>
 
 <footer>
-  <button onclick="send('monitor')"><svg class="icon" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Activity Monitor</button>
+  <button id="monitorBtn" onclick="send('monitor')"><svg class="icon" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><span id="monitorLabel">Activity Monitor</span></button>
   <button onclick="send('quit')"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v9M7 6a8 8 0 1 0 10 0"/></svg>Quit</button>
 </footer>
 </main>
@@ -132,6 +132,21 @@
       li.append(a, b);
       return li;
     }));
+  }
+  // Platform-specific UI tweaks for Linux and Windows
+  if (navigator.userAgent.includes('Linux')) {
+    Object.assign(document.querySelector('main').style, { borderRadius: '0', border: '0' });
+    $('monitorLabel').textContent = 'System Monitor';
+    document.querySelector('.action').textContent = 'Open Disk Usage';
+    document.querySelector('dt[title]').title = "Uses Cloudflare's servers";
+    $('test').title = 'Uses up to about 60 MB of data';
+  }
+  if (navigator.userAgent.includes('Windows')) {
+    // Windows rounds the window itself
+    Object.assign(document.querySelector('main').style, { borderRadius: '0', border: '0' });
+    $('monitorLabel').textContent = 'Task Manager';
+    document.querySelector('dt[title]').title = "Uses Cloudflare's servers";
+    $('test').title = 'Uses up to about 60 MB of data';
   }
   function speedTest() {
     if ($('test').textContent === 'Cancel test') return send('cancel');
