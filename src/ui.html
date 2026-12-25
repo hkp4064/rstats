@@ -62,7 +62,7 @@
     <dt title="Uses Apple's servers">Speed test</dt><dd id="result">Not run</dd>
   </dl>
   <div class="row">
-    <button id="test" onclick="speedTest()" title="Uses real data. Stops after 45 seconds at most">Run speed test</button>
+    <button id="test" onclick="speedTest()" title="Uses real data. Stops after 90 seconds at most">Run speed test</button>
     <button onclick="send('reset')">Reset stats</button>
   </div></section>
 </div>
@@ -143,8 +143,11 @@
   function speedResult(down, up, ping) {
     $('test').textContent = 'Run speed test';
     const mbps = b => (b / 1e6).toFixed(1);
-    $('result').textContent = down === undefined ? 'Stopped or failed'
-      : `↓ ${mbps(down)}  ↑ ${mbps(up)} Mbps, ${ping.toFixed(0)} ms`;
+    $('result').textContent = `↓ ${mbps(down)}  ↑ ${mbps(up)} Mbps, ${ping.toFixed(0)} ms`;
+  }
+  function speedFailed(reason) {
+    $('test').textContent = 'Run speed test';
+    $('result').textContent = reason;
   }
   function copyIp() {
     send('copyip');

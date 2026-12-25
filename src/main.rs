@@ -151,13 +151,13 @@ const SPEED_TEST_LIMIT: Duration = Duration::from_secs(90);
 // Uses Apple's built-in test on its own thread.
 // The test is killed if it takes too long or is cancelled, so it can't keep using data
 fn run_speed_test(cancel: &AtomicBool) -> String {
-    let failed = || "speedResult()".to_string();
+    let failed = |reason: &str| format!("speedFailed({reason:?})");
     let Ok(mut child) = Command::new("/usr/bin/networkQuality")
-        .arg("-c")
+        .args(["-c", "-M", "30"]) // JSON output, finish within 30 s
         .stdout(Stdio::piped())
         .spawn()
     else {
-        return failed();
+        return failed("Could not start the test");
     };
     // Read while it runs, so a full pipe can't freeze the test
     let stdout = child.stdout.take();
@@ -176,10 +176,16 @@ fn run_speed_test(cancel: &AtomicBool) -> String {
             Ok(None) if !cancel.load(Ordering::Relaxed) && started.elapsed() < SPEED_TEST_LIMIT => {
                 std::thread::sleep(Duration::from_millis(200));
             }
-            _ => {
+            state => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return failed();
+                return failed(if cancel.load(Ordering::Relaxed) {
+                    "Cancelled"
+                } else if state.is_err() {
+                    "Lost track of the test"
+                } else {
+                    "Timed out"
+                });
             }
         }
     }
@@ -192,7 +198,13 @@ fn run_speed_test(cancel: &AtomicBool) -> String {
             let ping = json_number(&json, "base_rtt").unwrap_or(0.0);
             format!("speedResult({down},{up},{ping})")
         }
-        _ => "speedResult()".to_string(),
+        _ => {
+            eprintln!("networkQuality output:\n{json}"); // shows in the terminal with cargo run
+            match json_number(&json, "error_code") {
+                Some(code) => failed(&format!("Failed (error {code})")),
+                None => failed("Failed: no result"),
+            }
+        }
     }
 }
 
