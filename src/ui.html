@@ -10,7 +10,7 @@
   main { height:100vh; padding:10px; background:var(--bg); border:1px solid var(--track); border-radius:16px 16px 16px 16px; overflow:hidden; }
   .icon { display:inline; width:15px; height:15px; margin-right:6px; vertical-align:-3px; fill:none;
           stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
-  body { font:13px -apple-system, sans-serif; color:var(--ink);
+  body { font:13px -apple-system, 'Segoe UI', sans-serif; color:var(--ink);
          user-select:none; font-variant-numeric:tabular-nums; }
   section { background:var(--card); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
   header { display:flex; justify-content:space-between; font-weight:600; margin-bottom:6px; }
@@ -132,6 +132,12 @@
       li.append(a, b);
       return li;
     }));
+  }
+  // Rename the macOS-only labels on Windows
+  if (navigator.userAgent.includes('Windows')) {
+    document.querySelector('footer button').lastChild.textContent = 'Task Manager';
+    $('test').disabled = true;
+    $('result').textContent = 'Not on Windows yet';
   }
   function speedTest() {
     if ($('test').textContent === 'Cancel test') return send('cancel');

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tao::event_loop::EventLoop;
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, WindowBuilderExtMacOS};
 use tao::window::WindowBuilder;
-use tray_icon::TrayIcon;
+use tray_icon::{TrayIcon, TrayIconBuilder};
 
 pub const MAIN_DISK: &str = "/";
 
@@ -26,6 +26,11 @@ pub fn is_physical_network(name: &str) -> bool {
 // Menu bar app: no Dock icon
 pub fn setup_event_loop<T>(event_loop: &mut EventLoop<T>) {
     event_loop.set_activation_policy(ActivationPolicy::Accessory);
+}
+
+// The menu bar shows text, so no icon is needed
+pub fn setup_tray(builder: TrayIconBuilder) -> TrayIconBuilder {
+    builder
 }
 
 pub fn setup_window(builder: WindowBuilder) -> WindowBuilder {

@@ -1,3 +1,6 @@
+// No console window in Windows release builds
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod platform;
 
 use std::collections::{HashMap, VecDeque};
@@ -145,7 +148,8 @@ fn main() {
 
         match event {
             Event::NewEvents(StartCause::Init) => {
-                let icon = TrayIconBuilder::new().with_title("Loading…").build().unwrap();
+                let builder = TrayIconBuilder::new().with_title("Loading…");
+                let icon = platform::setup_tray(builder).build().unwrap();
                 tray = Some(icon);
             }
             // Click the menu bar text to open or close the panel
@@ -163,11 +167,16 @@ fn main() {
                         let left = m.position().x as f64;
                         rect.position.x >= left && rect.position.x < left + m.size().width as f64
                     });
+                    // Below a top menu bar, above a bottom taskbar
+                    let mut y = rect.position.y + rect.size.height as f64;
                     if let Some(m) = screen {
+                        let middle = m.position().y as f64 + m.size().height as f64 / 2.0;
+                        if rect.position.y > middle {
+                            y = rect.position.y - window.outer_size().height as f64;
+                        }
                         let left = m.position().x as f64;
                         x = x.min(left + m.size().width as f64 - width - 12.0).max(left + 12.0);
                     }
-                    let y = rect.position.y + rect.size.height as f64;
                     window.set_outer_position(PhysicalPosition::new(x, y));
                     window.set_visible(true);
                     window.set_focus();
