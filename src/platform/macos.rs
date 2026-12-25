@@ -21,6 +21,19 @@ pub const TRANSPARENT: bool = true; // CSS draws the rounded corners
 
 pub fn round_corners(_window: &tao::window::Window) {}
 
+pub fn before_start() {}
+
+pub fn panel_position(_window: &tao::window::Window) -> Option<tao::dpi::PhysicalPosition<f64>> {
+    None
+}
+
+pub fn build_webview(
+    builder: wry::WebViewBuilder,
+    window: &tao::window::Window,
+) -> wry::Result<wry::WebView> {
+    builder.build(window)
+}
+
 // Wi-Fi and Ethernet are en0, en1, ...
 pub fn is_physical_network(name: &str) -> bool {
     name.starts_with("en")
@@ -41,7 +54,9 @@ pub fn setup_window(builder: WindowBuilder) -> WindowBuilder {
 }
 
 pub fn open_task_manager() {
-    let _ = Command::new("open").args(["-a", "Activity Monitor"]).spawn();
+    let _ = Command::new("open")
+        .args(["-a", "Activity Monitor"])
+        .spawn();
 }
 
 pub fn open_storage_settings() {
@@ -104,10 +119,10 @@ pub fn set_menu_title(tray: &TrayIcon, down: f64, up: f64) {
 
 // Keep the menu bar item highlighted while the panel is open
 pub fn highlight(tray: &TrayIcon, on: bool) {
-    if let (Some(mtm), Some(item)) = (MainThreadMarker::new(), tray.ns_status_item()) {
-        if let Some(button) = item.button(mtm) {
-            button.highlight(on);
-        }
+    if let (Some(mtm), Some(item)) = (MainThreadMarker::new(), tray.ns_status_item())
+        && let Some(button) = item.button(mtm)
+    {
+        button.highlight(on);
     }
 }
 

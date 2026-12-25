@@ -2,14 +2,13 @@
 use crate::speed;
 use std::io::Write;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use tao::dpi::PhysicalPosition;
 use tao::event_loop::EventLoop;
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Window, WindowBuilder};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{TrayIcon, TrayIconBuilder};
+use wry::{WebView, WebViewBuilder};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 
 pub const MAIN_DISK: &str = "C:\\";
@@ -40,20 +39,9 @@ pub fn setup_window(builder: WindowBuilder) -> WindowBuilder {
     builder.with_skip_taskbar(true)
 }
 
-// Windows needs an icon: a green down bar and a blue up bar, drawn in code
+// Windows needs an icon
 pub fn setup_tray(builder: TrayIconBuilder) -> TrayIconBuilder {
-    let mut pixels = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32 {
-        for x in 0..32 {
-            let color: [u8; 4] = match (x, y) {
-                (5..=12, 4..=27) => [63, 203, 159, 255],
-                (19..=26, 4..=27) => [108, 155, 255, 255],
-                _ => [0, 0, 0, 0],
-            };
-            pixels.extend_from_slice(&color);
-        }
-    }
-    builder.with_icon(Icon::from_rgba(pixels, 32, 32).expect("bad icon"))
+    builder.with_icon(super::bar_icon())
 }
 
 // The tray can't show text, so the speed goes in the hover tooltip
@@ -91,90 +79,15 @@ pub fn copy_to_clipboard(text: &str) {
     }
 }
 
-// Windows has no networkQuality, so this uses the built-in curl with Cloudflare's test server.
-// At most 2 x 25 MB down and 10 MB up, to save data and avoid the server's limits
-const SERVER: &str = "https://speed.cloudflare.com";
+pub use super::curl_test::run_speed_test;
 
-pub fn run_speed_test(cancel: &AtomicBool) -> String {
-    let file = std::env::temp_dir().join("rstats-upload.bin");
-    let result = measure(&file, cancel);
-    let _ = std::fs::remove_file(&file);
-    match result {
-        Ok((down, up, ping)) => format!("speedResult({down},{up},{ping})"),
-        Err(reason) => format!("speedFailed({reason:?})"),
-    }
+pub fn before_start() {}
+
+// The panel is opened by clicking the icon, so no fixed position is needed
+pub fn panel_position(_window: &Window) -> Option<PhysicalPosition<f64>> {
+    None
 }
 
-// (download bits/s, upload bits/s, ping ms)
-fn measure(file: &Path, cancel: &AtomicBool) -> Result<(f64, f64, f64), String> {
-    let download = vec![
-        "--max-time".to_string(),
-        "10".to_string(),
-        format!("{SERVER}/__down?bytes=25000000"),
-    ];
-    let (down, ping) = curl(&[download.clone(), download], cancel)?;
-
-    std::fs::write(file, vec![0u8; 10_000_000]).map_err(|_| "Could not prepare the upload")?;
-    let upload = vec![
-        "--max-time".to_string(),
-        "15".to_string(),
-        "--data-binary".to_string(),
-        format!("@{}", file.display()),
-        format!("{SERVER}/__up"),
-    ];
-    let (up, _) = curl(&[upload], cancel)?;
-    Ok((down * 8.0, up * 8.0, ping))
-}
-
-// Runs the requests together. Returns total bytes/s and the connect time in ms
-fn curl(requests: &[Vec<String>], cancel: &AtomicBool) -> Result<(f64, f64), String> {
-    let upload = requests[0].iter().any(|a| a == "--data-binary");
-    let format = if upload {
-        "%{http_code} %{speed_upload} %{time_connect}"
-    } else {
-        "%{http_code} %{speed_download} %{time_connect}"
-    };
-    let mut children = Vec::new();
-    for args in requests {
-        let child = Command::new("curl")
-            .args(["--silent", "--output", "NUL", "--write-out", format])
-            .args(args)
-            .stdout(Stdio::piped())
-            .creation_flags(NO_CONSOLE)
-            .spawn()
-            .map_err(|_| "Could not start curl")?;
-        children.push(child);
-    }
-
-    // Wait for all of them, stopping at once if cancelled
-    while children.iter_mut().any(|c| matches!(c.try_wait(), Ok(None))) {
-        if cancel.load(Ordering::Relaxed) {
-            for child in &mut children {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            return Err("Cancelled".to_string());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-
-    let (mut total, mut ping) = (0.0, 0.0);
-    for child in children {
-        let output = child.wait_with_output().map_err(|_| "Lost track of the test")?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut values = text.split_whitespace().map(|v| v.parse::<f64>().unwrap_or(0.0));
-        let code = values.next().unwrap_or(0.0);
-        if code == 429.0 {
-            return Err("Server is busy, try again later".to_string());
-        }
-        if code >= 300.0 {
-            return Err(format!("Server refused (HTTP {code})"));
-        }
-        total += values.next().unwrap_or(0.0);
-        ping = values.next().unwrap_or(0.0) * 1000.0;
-    }
-    if total <= 0.0 {
-        return Err("Failed: no connection".to_string());
-    }
-    Ok((total, ping))
+pub fn build_webview(builder: WebViewBuilder, window: &Window) -> wry::Result<WebView> {
+    builder.build(window)
 }

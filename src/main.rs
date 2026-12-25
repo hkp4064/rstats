@@ -49,10 +49,10 @@ fn local_ip(networks: &Networks) -> String {
             continue;
         }
         for net in data.ip_networks() {
-            if let IpAddr::V4(ip) = net.addr {
-                if !ip.is_link_local() {
-                    return ip.to_string();
-                }
+            if let IpAddr::V4(ip) = net.addr
+                && !ip.is_link_local()
+            {
+                return ip.to_string();
             }
         }
     }
@@ -92,6 +92,8 @@ fn disk_usage(disks: &Disks) -> (u64, u64) {
 }
 
 fn main() {
+    platform::before_start();
+
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     platform::setup_event_loop(&mut event_loop);
 
@@ -99,6 +101,14 @@ fn main() {
     TrayIconEvent::set_event_handler(Some(move |e| {
         let _ = proxy.send_event(UserEvent::Tray(e));
     }));
+
+    // Tray menu items (used on Linux) arrive like messages from the panel
+    let proxy = event_loop.create_proxy();
+    tray_icon::menu::MenuEvent::set_event_handler(Some(Arc::new(
+        move |e: tray_icon::menu::MenuEvent| {
+            let _ = proxy.send_event(UserEvent::Ui(e.id.0));
+        },
+    )));
 
     // The panel: a hidden, borderless window that shows ui.html
     let builder = WindowBuilder::new()
@@ -108,21 +118,18 @@ fn main() {
         .with_always_on_top(true)
         .with_visible(false)
         .with_transparent(platform::TRANSPARENT);
-    let window = platform::setup_window(builder)
-        .build(&event_loop)
-        .unwrap();
+    let window = platform::setup_window(builder).build(&event_loop).unwrap();
 
     platform::round_corners(&window);
 
     let proxy = event_loop.create_proxy();
-    let webview = WebViewBuilder::new()
+    let builder = WebViewBuilder::new()
         .with_transparent(platform::TRANSPARENT)
         .with_html(include_str!("ui.html"))
         .with_ipc_handler(move |req| {
             let _ = proxy.send_event(UserEvent::Ui(req.body().clone()));
-        })
-        .build(&window)
-        .unwrap();
+        });
+    let webview = platform::build_webview(builder, &window).unwrap();
 
     let mut sys = System::new().expect("cannot read system info");
     let mut networks = Networks::new_with_refreshed_list().expect("cannot read networks");
@@ -210,6 +217,18 @@ fn main() {
                 "cancel" => cancel.store(true, Ordering::Relaxed),
                 "monitor" => platform::open_task_manager(),
                 "hide" => window.set_visible(false),
+                "open" => {
+                    if window.is_visible() {
+                        window.set_visible(false);
+                    } else {
+                        if let Some(position) = platform::panel_position(&window) {
+                            window.set_outer_position(position);
+                        }
+                        window.set_visible(true);
+                        window.set_focus();
+                        redraw = true;
+                    }
+                }
                 "reset" => {
                     down_history.clear();
                     up_history.clear();

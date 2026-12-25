@@ -1,18 +1,20 @@
 #!/bin/bash
-set -euo pipefail          # stop at the first error
-cd "$(dirname "$0")/.."    # run from the project root
+set -euo pipefail
+cd "$(dirname "$0")/.."
 
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-APP=target/rstats.app
+ARCH=$(uname -m)
 
 cargo build --release
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
-cp target/release/rstats "$APP/Contents/MacOS/"
-mkdir -p "$APP/Contents/Resources"
-cp assets/rstats.icns "$APP/Contents/Resources/"
 
-cat > "$APP/Contents/Info.plist" <<EOF
+case "$(uname -s)" in
+  Darwin)
+    APP=target/rstats.app
+    rm -rf "$APP"
+    mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+    cp target/release/rstats "$APP/Contents/MacOS/"
+    cp assets/rstats.icns "$APP/Contents/Resources/"
+    cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
   <key>CFBundleName</key><string>rstats</string>
@@ -25,6 +27,14 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSUIElement</key><true/>
 </dict></plist>
 EOF
-
-codesign --force --sign - "$APP"    # free local ("ad-hoc") signature
-ditto -c -k --keepParent "$APP" "target/rstats-v$VERSION-macos-$(uname -m).zip"
+    codesign --force --sign - "$APP"
+    ditto -c -k --keepParent "$APP" "target/rstats-v$VERSION-macos-$ARCH.zip"
+    ;;
+  Linux)
+    STAGE=target/rstats-linux
+    rm -rf "$STAGE"
+    mkdir -p "$STAGE"
+    cp target/release/rstats "$STAGE/"
+    tar -czf "target/rstats-v$VERSION-linux-$ARCH.tar.gz" -C target "rstats-linux"
+    ;;
+esac
