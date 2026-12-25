@@ -1783,6 +1783,7 @@ dependencies = [
  "sysinfo",
  "tao",
  "tray-icon",
+ "windows-sys 0.101.0",
  "winresource",
  "wry",
 ]

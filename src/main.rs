@@ -107,12 +107,16 @@ fn main() {
         .with_resizable(false)
         .with_always_on_top(true)
         .with_visible(false)
-        .with_transparent(true);
-    let window = platform::setup_window(builder).build(&event_loop).unwrap();
+        .with_transparent(platform::TRANSPARENT);
+    let window = platform::setup_window(builder)
+        .build(&event_loop)
+        .unwrap();
+
+    platform::round_corners(&window);
 
     let proxy = event_loop.create_proxy();
     let webview = WebViewBuilder::new()
-        .with_transparent(true)
+        .with_transparent(platform::TRANSPARENT)
         .with_html(include_str!("ui.html"))
         .with_ipc_handler(move |req| {
             let _ = proxy.send_event(UserEvent::Ui(req.body().clone()));

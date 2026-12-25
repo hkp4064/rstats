@@ -5,11 +5,26 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use tao::event_loop::EventLoop;
-use tao::platform::windows::WindowBuilderExtWindows;
-use tao::window::WindowBuilder;
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
+use tao::window::{Window, WindowBuilder};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 
 pub const MAIN_DISK: &str = "C:\\";
+pub const TRANSPARENT: bool = false; // transparency left white corners
+
+// Ask Windows 11 to round the window (Windows 10 stays square)
+pub fn round_corners(window: &Window) {
+    let preference: u32 = 2; // DWMWCP_ROUND
+    unsafe {
+        DwmSetWindowAttribute(
+            window.hwnd() as _,
+            33, // DWMWA_WINDOW_CORNER_PREFERENCE
+            &preference as *const u32 as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
 const NO_CONSOLE: u32 = 0x0800_0000; // stops a black window from flashing
 
 // Default English adapter names

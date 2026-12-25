@@ -135,6 +135,8 @@
   }
   // Rename the macOS-only labels on Windows
   if (navigator.userAgent.includes('Windows')) {
+    // Windows rounds the window itself
+    Object.assign(document.querySelector('main').style, { borderRadius: '0', border: '0' });
     document.querySelector('footer button').lastChild.textContent = 'Task Manager';
     $('test').disabled = true;
     $('result').textContent = 'Not on Windows yet';
