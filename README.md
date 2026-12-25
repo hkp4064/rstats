@@ -5,7 +5,10 @@
 A lightweight macOS menu bar system monitor written in Rust.
 I built it to learn Rust. It is inspired by [Stats](https://github.com/exelban/stats).
 
-![rstats panel](docs/screenshot.png)
+| Network | CPU | Memory | Storage |
+| :---: | :---: | :---: | :---: |
+| ![network panel](docs/network.png) | ![cpu panel](docs/cpu.png) | ![memory panel](docs/memory.png) | ![storage panel](docs/storage.png) |
+
 
 ## Features
 
